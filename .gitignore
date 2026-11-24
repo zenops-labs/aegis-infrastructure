@@ -69,3 +69,6 @@ coverage/
 # Agent scratch
 .agent-tmp/
 coordination/reports/**/raw/
+
+# Python bytecode from local/emulator/aws-probe.py
+__pycache__/
