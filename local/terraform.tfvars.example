@@ -1,0 +1,9 @@
+# Copy to terraform.tfvars and fill in owner and expiry. That file is ignored
+# by .gitignore and must never be committed. Nothing here is a secret: the
+# emulator's per-run credentials come from the environment, not from a var file.
+
+owner  = "" # required: the person accountable for this layer
+expiry = "" # required: YYYY-MM-DD, the date this layer stops being used
+
+region       = "us-east-1"
+endpoint_url = "https://127.0.0.1:9297"
