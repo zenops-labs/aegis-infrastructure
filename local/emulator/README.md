@@ -15,6 +15,17 @@ only `127.0.0.1` and sets `EMULATOR_TELEMETRY=off`. The two repositories are not
 siblings in every checkout layout, so `make emulator-build` finds this
 Dockerfile through `CDPATH` or `EMULATOR_DOCKERFILE`.
 
+## Stopping it leaves files behind
+
+`make emulator-down` runs `docker rm -f`, which kills the container without the
+emulator's own shutdown, so `~/.aws/emulator/<port>/` keeps `ca.pem`, `config`,
+`emulator_credentials` and `truststore.p12`. All are mode `0600` and inert once
+the container is gone: nothing listens and the keys belong to the stopped run.
+They are still credential-shaped files on disk. Either `rm -rf ~/.aws/emulator`
+when finished, or stop the container with SIGTERM so the emulator cleans up
+the directory itself. Emulated state is always lost on stop; only these files
+survive.
+
 ## Why a probe instead of the AWS CLI
 
 The AWS CLI is deliberately **not** installed on this project's machines, and
