@@ -29,10 +29,27 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-# Version markers the emulator dispatches on. EC2 and STS use the 2011-06-15
-# control-plane version; IAM uses 2010-05-08; S3 has no X-Amz-Target at all.
-QUERY_VERSION = {"ec2": "2011-06-15", "sts": "2011-06-15"}
-JSON_TARGET = {"iam": ("2010-05-08", "iam")}
+# EC2, STS, IAM and RDS all use the query protocol here: sending IAM or RDS as
+# AWS JSON 1.1 or REST-JSON returns InvalidAction "request is missing the
+# `Action` field", which is a protocol mismatch rather than an unimplemented
+# operation. EKS is the one REST-JSON service in this set.
+QUERY_VERSION = {
+    "ec2": "2011-06-15",
+    "sts": "2011-06-15",
+    "iam": "2010-05-08",
+    "rds": "2014-10-31",
+}
+
+# EKS is REST-JSON: the operation is a method plus a path, and the parameters
+# are a JSON body. Only the routes a probe needs are listed; this is not a
+# route table for the service.
+REST_JSON = {
+    "eks": {
+        "CreateCluster": ("POST", "/clusters"),
+        "DescribeCluster": ("GET", "/clusters/{name}"),
+        "CreateNodegroup": ("POST", "/clusters/{clusterName}/node-groups"),
+    },
+}
 
 
 def sha256_hex(data: bytes) -> str:
@@ -148,6 +165,10 @@ def build_request(
 ) -> tuple[str, str, dict[str, str], bytes, str]:
     """Return (method, url, headers, body, signing_service)."""
     if service in QUERY_VERSION:
+        # The query protocol allows the parameters in the query string or in a
+        # form-encoded body. EC2 reads the body, and returns InvalidAction
+        # "request is missing the `Action` field" when they arrive in the
+        # query string instead, so send them the way EC2 reads them.
         pairs = [
             ("Action", operation),
             ("Version", QUERY_VERSION[service]),
@@ -155,20 +176,27 @@ def build_request(
         ]
         return (
             "POST",
-            f"{endpoint}/?{urllib.parse.urlencode(pairs)}",
+            f"{endpoint}/",
             {"Content-Type": "application/x-www-form-urlencoded"},
-            b"",
+            urllib.parse.urlencode(pairs).encode("utf-8"),
             service,
         )
 
-    if service in JSON_TARGET:
-        _, prefix = JSON_TARGET[service]
+    if service in REST_JSON:
+        method, path_template = REST_JSON[service][operation]
+        path = path_template
+        for key, value in params.items():
+            placeholder = "{" + key + "}"
+            if placeholder in path:
+                path = path.replace(placeholder, value)
         body = json.dumps(dict(params)).encode("utf-8")
-        headers = {
-            "Content-Type": "application/x-amz-json-1.1",
-            "X-Amz-Target": f"{prefix}.{operation}",
-        }
-        return "POST", f"{endpoint}/", headers, body, service
+        return (
+            method,
+            f"{endpoint}{path}",
+            {"Content-Type": "application/json"},
+            body,
+            service,
+        )
 
     if service == "s3":
         # Path-style, matching the emulator's own config
@@ -188,7 +216,7 @@ def build_request(
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("service", help="ec2, sts, iam, s3")
+    parser.add_argument("service", help="ec2, sts, iam, s3, eks, rds")
     parser.add_argument("operation", help="e.g. DescribeVpcs")
     parser.add_argument(
         "--param",
