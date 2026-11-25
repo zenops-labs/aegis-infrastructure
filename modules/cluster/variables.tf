@@ -1,0 +1,118 @@
+variable "project" {
+  description = "Project tag. Every resource carries it so a residual scan can find it."
+  type        = string
+  default     = "aegis"
+
+  validation {
+    condition     = can(regex("^[a-z0-9-]+$", var.project))
+    error_message = "project must be lower-case alphanumeric or hyphen."
+  }
+}
+
+variable "owner" {
+  description = "Owner tag. Required: an untagged resource cannot be attributed during teardown."
+  type        = string
+
+  validation {
+    condition     = length(trimspace(var.owner)) > 0
+    error_message = "owner must not be empty. Set it to the person or role accountable for tearing this down."
+  }
+}
+
+variable "env" {
+  description = "Environment name, used as a resource name prefix and as a tag."
+  type        = string
+
+  validation {
+    condition     = contains(["dev", "staging", "prod", "local"], var.env)
+    error_message = "env must be one of dev, staging, prod, local."
+  }
+}
+
+variable "expiry" {
+  description = "Date this environment must be destroyed by. Required, because a lab resource without an expiry becomes permanent by accident."
+  type        = string
+
+  validation {
+    condition     = can(regex("^\\d{4}-\\d{2}-\\d{2}$", var.expiry))
+    error_message = "expiry must be an ISO date, YYYY-MM-DD."
+  }
+}
+
+variable "kubernetes_version" {
+  description = "EKS control plane version. Pin it: a drifting minor version changes behaviour under a running cluster."
+  type        = string
+  default     = "1.31"
+}
+
+variable "private_subnet_ids" {
+  description = "Private subnets for the control plane ENIs and the node group. At least two AZs, or EKS refuses to create the cluster."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.private_subnet_ids) >= 2
+    error_message = "EKS requires subnets in at least two availability zones."
+  }
+}
+
+variable "cluster_security_group_id" {
+  description = "Security group for the control plane, from the network module."
+  type        = string
+}
+
+variable "kms_key_arn" {
+  description = "KMS key used to envelope-encrypt Kubernetes secrets in etcd."
+  type        = string
+}
+
+variable "node_instance_types" {
+  description = "Instance types for the managed node group. Two small instances beat one large one for failure isolation."
+  type        = list(string)
+  default     = ["t3.small"]
+}
+
+variable "node_capacity_type" {
+  description = "ON_DEMAND or SPOT. SPOT is cheaper and can be reclaimed, which is a failure mode worth teaching deliberately rather than meeting by accident."
+  type        = string
+  default     = "SPOT"
+
+  validation {
+    condition     = contains(["ON_DEMAND", "SPOT"], var.node_capacity_type)
+    error_message = "node_capacity_type must be ON_DEMAND or SPOT."
+  }
+}
+
+variable "node_desired_size" {
+  description = "Desired node count."
+  type        = number
+  default     = 2
+}
+
+variable "node_min_size" {
+  description = "Minimum node count. Zero would let the cluster drain itself to nothing during an upgrade."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.node_min_size >= 1
+    error_message = "node_min_size must be at least 1; a self-draining cluster cannot recover."
+  }
+}
+
+variable "node_max_size" {
+  description = "Maximum node count. A ceiling is a cost control, not an optimisation."
+  type        = number
+  default     = 3
+}
+
+variable "endpoint_public_access" {
+  description = "Allow the Kubernetes API from outside the VPC. Off by default; turning it on widens the attack surface on a control plane protected only by IAM."
+  type        = bool
+  default     = false
+}
+
+variable "public_access_cidrs" {
+  description = "CIDRs allowed to reach a public endpoint. Never 0.0.0.0/0 on a control plane."
+  type        = list(string)
+  default     = []
+}
