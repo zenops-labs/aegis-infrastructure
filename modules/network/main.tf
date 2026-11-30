@@ -34,11 +34,21 @@ resource "aws_subnet" "public" {
   count = local.az_count
 
   vpc_id = aws_vpc.this.id
-  # Public subnets carry load balancers and a NAT gateway. Instances launched
-  # here must get a public address or they cannot reach the internet.
+  # Public subnets carry load balancers and a NAT gateway, and neither needs
+  # auto-assigned public IPs: a load balancer's nodes get theirs from its own
+  # scheme, and a NAT gateway uses an elastic IP.
+  #
+  # It was `true`, which meant any instance later launched into this subnet
+  # would receive a public IPv4 address silently -- a cost, and an exposure. The
+  # justification in the old comment ("instances launched here must get a public
+  # address") described a workload this design does not have: every node and the
+  # database live in the private subnets.
+  #
+  # Found by `trivy config` (AWS-0164). Set explicitly rather than omitted so the
+  # intent is visible in the diff.
+  map_public_ip_on_launch = false
   cidr_block              = var.public_subnet_cidrs[count.index]
   availability_zone       = var.availability_zones[count.index]
-  map_public_ip_on_launch = true
 
   tags = merge(local.tags, {
     Name = "${var.env}-${var.project}-public-${var.availability_zones[count.index]}"
