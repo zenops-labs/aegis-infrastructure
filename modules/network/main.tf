@@ -28,6 +28,74 @@ resource "aws_internet_gateway" "this" {
   tags = merge(local.tags, { Name = "${var.env}-${var.project}-igw" })
 }
 
+# Flow logs are the only record of traffic the security groups allowed or
+# denied -- an incident asked "did anything reach the database port" cannot be
+# answered from CloudTrail, which records API calls, not packets.
+#
+# Always created, with no toggle: a flag that defaults to off is a flag nobody
+# turns on, and this is one of the cheapest resources in the stack. REJECT-only
+# rather than ALL keeps the delivery cost bounded while capturing exactly the
+# traffic a security review asks about.
+resource "aws_cloudwatch_log_group" "flow" {
+  name = "/aws/vpc/${var.env}-${var.project}-flow"
+  # Matches the control-plane log group in envs/lab: bounded, reviewed.
+  retention_in_days = var.flow_log_retention_days
+  # Encrypted with the caller's key, the same one the EKS log group uses. Flow
+  # logs carry source and destination IPs and ports, which is exactly the
+  # metadata a compromised account would want. Optional because a caller that
+  # has no key should still be able to use this module; envs/lab passes one.
+  kms_key_id = var.kms_key_arn
+
+  tags = merge(local.tags, { Name = "${var.env}-${var.project}-flow" })
+}
+
+resource "aws_iam_role" "flow" {
+  name = "${var.env}-${var.project}-flow-logs"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "vpc-flow-logs.amazonaws.com" }
+    }]
+  })
+
+  tags = merge(local.tags, { Name = "${var.env}-${var.project}-flow-logs" })
+}
+
+# Scoped to the one log group this module creates. The AWS-documented policy
+# grants these actions on "*", which would let the flow-log delivery role
+# write to any log group in the account.
+resource "aws_iam_role_policy" "flow" {
+  name = "write-flow-logs"
+  role = aws_iam_role.flow.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = [
+        "logs:CreateLogStream",
+        "logs:DescribeLogStreams",
+        "logs:PutLogEvents",
+      ]
+      Resource = "${aws_cloudwatch_log_group.flow.arn}:*"
+    }]
+  })
+}
+
+resource "aws_flow_log" "this" {
+  vpc_id                   = aws_vpc.this.id
+  traffic_type             = "REJECT"
+  log_destination_type     = "cloud-watch-logs"
+  log_destination          = aws_cloudwatch_log_group.flow.arn
+  iam_role_arn             = aws_iam_role.flow.arn
+  max_aggregation_interval = 60
+
+  tags = merge(local.tags, { Name = "${var.env}-${var.project}-flow" })
+}
+
 # --- public tier -----------------------------------------------------------
 
 resource "aws_subnet" "public" {
@@ -44,11 +112,16 @@ resource "aws_subnet" "public" {
   # address") described a workload this design does not have: every node and the
   # database live in the private subnets.
   #
-  # Found by `trivy config` (AWS-0164). Set explicitly rather than omitted so the
-  # intent is visible in the diff.
-  map_public_ip_on_launch = false
+  # Found by `trivy config` (AWS-0164). Set explicitly rather than omitted so
+  # the intent is visible in the diff.
+  #
+  # This tier exists for load balancers, which receive addresses through their
+  # own ENIs and do not use this flag. Nothing in the stack launches an instance
+  # here. Re-enable per subnet only when something launched here genuinely needs
+  # an outbound address.
   cidr_block              = var.public_subnet_cidrs[count.index]
   availability_zone       = var.availability_zones[count.index]
+  map_public_ip_on_launch = false
 
   tags = merge(local.tags, {
     Name = "${var.env}-${var.project}-public-${var.availability_zones[count.index]}"

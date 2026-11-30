@@ -55,8 +55,15 @@ resource "aws_eks_cluster" "this" {
     # Public access is off by default. Turning it on is a deliberate trade-off
     # for an operator outside the VPC, and it widens the attack surface on a
     # control plane whose only protection would then be IAM.
+    #
+    # The CIDR list is sent even when public access is off, rather than
+    # collapsed to []. An empty list does not mean "nobody": AWS substitutes
+    # 0.0.0.0/0 and stores it in state, so it reads as permissive to every
+    # scanner and every future reader -- and it is exactly the value that
+    # becomes live the moment someone flips the boolean. Keeping the real list
+    # makes the worst case visible on the plan that would enable it.
     endpoint_public_access = var.endpoint_public_access
-    public_access_cidrs    = var.endpoint_public_access ? var.public_access_cidrs : []
+    public_access_cidrs    = var.public_access_cidrs
     security_group_ids     = [var.cluster_security_group_id]
   }
 

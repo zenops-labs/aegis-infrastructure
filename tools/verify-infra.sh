@@ -40,7 +40,20 @@ check_module() {
     ok "${name}: formatted"
   fi
 
-  ( cd "${dir}" && tofu init -backend=false -input=false >/dev/null 2>&1 ) || {
+  # -backend=false skips the backend, which is right for a module: a module has
+  # none. For a root that declares `backend "local"` it is not enough -- init
+  # leaves .terraform/terraform.tfstate absent and the next `tofu plan` stops
+  # with "Backend initialization required". The root's local backend writes
+  # only to .terraform/, which is gitignored, so initialising it is harmless.
+  #
+  # Two strings rather than an array: macOS ships bash 3.2, where expanding an
+  # empty array under `set -u` is an unbound-variable error.
+  local init_args="-backend=false -input=false"
+  if grep -qs 'backend "' "${dir}"/*.tf; then
+    init_args="-input=false"
+  fi
+
+  ( cd "${dir}" && tofu init ${init_args} >/dev/null 2>&1 ) || {
     fail "${name}: tofu init failed"
     return
   }

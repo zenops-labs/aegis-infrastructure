@@ -97,3 +97,20 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "flow_log_retention_days" {
+  description = "CloudWatch retention for VPC flow logs. Bounded because an unbounded log group is a bill that grows silently and nobody notices until the invoice."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.flow_log_retention_days >= 1
+    error_message = "flow_log_retention_days must be at least 1; 0 means never expire."
+  }
+}
+
+variable "kms_key_arn" {
+  description = "KMS key for the flow-log group. Null leaves the group on the AWS-managed default, which encrypts at rest but not under a key this project controls or rotates."
+  type        = string
+  default     = null
+}

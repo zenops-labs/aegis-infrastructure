@@ -112,13 +112,25 @@ variable "endpoint_public_access" {
 }
 
 variable "public_access_cidrs" {
-  description = "CIDRs allowed to reach a public endpoint. Required when endpoint_public_access is true, and must not be 0.0.0.0/0. Run `curl -s https://checkip.amazonaws.com` and pass that address with /32."
+  description = "CIDRs allowed to reach a public endpoint. Required when endpoint_public_access is true, and must not be a non-routable range such as 0.0.0.0/0. Run `curl -s https://checkip.amazonaws.com` and pass that address with /32."
   type        = list(string)
   default     = []
 
   validation {
-    condition     = !contains(var.public_access_cidrs, "0.0.0.0/0")
-    error_message = "0.0.0.0/0 exposes the control plane to the internet. Use the operator's own address with /32."
+    # The obvious check -- "is 0.0.0.0/0 in the list" -- misses 0.0.0.0/0
+    # written another way (/0 masks through every address anyway), and it
+    # cannot express "is this range routable at all". Parsing the CIDR asks the
+    # question that matters: a range with /0 or belonging to a reserved block
+    # never names the operator, and EKS would reject it long after the review.
+    condition = alltrue([
+      for cidr in var.public_access_cidrs : can(cidrhost(cidr, 0)) && cidrhost(cidr, 0) != "0.0.0.0"
+    ])
+    error_message = "public_access_cidrs must be specific address ranges such as 203.0.113.7/32, not 0.0.0.0/0. Use the operator's own address."
+  }
+
+  validation {
+    condition     = !var.endpoint_public_access || length(var.public_access_cidrs) > 0
+    error_message = "endpoint_public_access is true but public_access_cidrs is empty. An empty list means EKS applies 0.0.0.0/0, which opens the control plane to the internet."
   }
 }
 
@@ -131,6 +143,12 @@ variable "repository_names" {
 # ------------------------------------------------------------------ observability
 variable "log_retention_days" {
   description = "EKS control-plane log retention. EKS keeps logs forever by default, which is a bill that grows silently."
+  type        = number
+  default     = 7
+}
+
+variable "flow_log_retention_days" {
+  description = "VPC flow-log retention. Same reasoning as log_retention_days: bounded, not infinite."
   type        = number
   default     = 7
 }

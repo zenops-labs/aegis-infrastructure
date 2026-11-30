@@ -130,6 +130,13 @@ module "network" {
   availability_zones   = var.availability_zones
   public_subnet_cidrs  = var.public_subnet_cidrs
   private_subnet_cidrs = var.private_subnet_cidrs
+
+  flow_log_retention_days = var.flow_log_retention_days
+
+  # The network module creates the VPC and the flow-log group, but the key
+  # belongs to the root: one key for everything that encrypts at rest, so
+  # rotation and the key policy are reviewed in one place.
+  kms_key_arn = aws_kms_key.main.arn
 }
 
 # ------------------------------------------------------------------ cluster

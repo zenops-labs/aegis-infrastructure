@@ -112,7 +112,16 @@ variable "endpoint_public_access" {
 }
 
 variable "public_access_cidrs" {
-  description = "CIDRs allowed to reach a public endpoint. Never 0.0.0.0/0 on a control plane."
+  description = "CIDRs allowed to reach a public endpoint. Ignored while endpoint_public_access is false, but still validated: a value that only fails when it is switched on fails at the worst moment."
   type        = list(string)
   default     = []
+
+  validation {
+    # Mirrors envs/lab. The module can be called without that root, so the same
+    # rule has to hold here or the guarantee depends on which root called it.
+    condition = alltrue([
+      for cidr in var.public_access_cidrs : can(cidrhost(cidr, 0)) && cidrhost(cidr, 0) != "0.0.0.0"
+    ])
+    error_message = "public_access_cidrs must be specific address ranges such as 203.0.113.7/32, not 0.0.0.0/0."
+  }
 }
