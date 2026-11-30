@@ -1,0 +1,58 @@
+# Copy to terraform.tfvars and edit. terraform.tfvars is gitignored:
+# it holds your public IP and possibly an account-specific region, neither of
+# which belongs in a repository.
+#
+# Every value below is REQUIRED unless the variable has a default. A missing one
+# makes `tofu plan` stop with a message naming it, which is deliberate -- a
+# defaulted region or owner is a value nobody chose.
+
+project = "aegis"
+
+# Who is accountable for destroying this. Your name, not a team alias.
+owner = "your-name"
+
+# Environment name. "lab" is a throwaway AWS environment, distinct from "local"
+# which is the emulator layer.
+env = "lab"
+
+# ISO date by which this must be destroyed. A resource without an expiry
+# becomes permanent by accident.
+expiry = "2026-12-31"
+
+# ---------------------------------------------------------------------------
+# Pick a region. Lowest-cost is usually us-east-1 or us-west-2, but check what
+# is actually available -- not every region has every instance type, and EKS
+# version availability varies by region.
+region = "us-east-1"
+
+# ONE availability zone, matching the recorded single-AZ cost decision.
+# Two or more is the availability shape; see AWS_DEPLOYMENT_READINESS.md for
+# exactly what a single AZ loses. The subnet CIDR lists must stay one entry per
+# AZ or plan fails -- that mismatch is a routing bug, not a preference.
+availability_zones = ["us-east-1a"]
+
+vpc_cidr             = "10.0.0.0/16"
+public_subnet_cidrs  = ["10.0.0.0/20"]
+private_subnet_cidrs = ["10.0.16.0/20"]
+
+# ---------------------------------------------------------------------------
+# The Kubernetes API must not be open to the internet. Replace this with the
+# output of:  curl -s https://checkip.amazonaws.com
+# and keep the /32. The module REFUSES 0.0.0.0/0.
+endpoint_public_access = true
+public_access_cidrs    = ["203.0.113.1/32"]
+
+# ---------------------------------------------------------------------------
+# Cluster shape. t4g is ARM64 and cheapest; the images are arm64-only, so this
+# is not a free choice -- an amd64 node will fail to run them.
+kubernetes_version  = "1.31"
+node_instance_types = ["t4g.small"]
+node_capacity_type  = "SPOT"
+node_desired_size   = 2
+node_min_size       = 1
+node_max_size       = 3
+
+# EKS keeps control-plane logs forever by default, which bills indefinitely.
+log_retention_days = 7
+
+repository_names = ["aegis-api", "aegis-shipment"]
