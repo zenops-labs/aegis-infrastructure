@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+#
+# Check the AWS root before it can cost money.
+#
+# ## Why this exists
+#
+# `tofu validate` checks syntax and types. It does not check that the modules are
+# wired to each other correctly, that required values are present, or that the
+# configuration reaches the point where it would actually build a plan. Three
+# real defects were found this way and none of them was a syntax error:
+#
+#   - modules/cluster required a kms_key_arn no module created
+#   - modules/network did not export the security group cluster wanted
+#   - availability_zones demanded two, contradicting the single-AZ decision
+#
+# Each would have surfaced as a confusing error mid-apply, with the control plane
+# already billing.
+#
+# ## What it cannot do
+#
+# It does not contact AWS. A plan against real credentials is the only way to
+# validate IAM and provider behaviour, and that needs an account.
+
+set -uo pipefail
+
+ROOT="${ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+fails=0
+fail() { printf '  FAIL: %s\n' "$*" >&2; fails=$((fails+1)); }
+ok()   { printf '  ok   %s\n' "$*"; }
+
+command -v tofu >/dev/null || { echo "tofu is required" >&2; exit 1; }
+
+check_module() {
+  local dir="$1"
+  local name; name="$(basename "${dir}")"
+
+  if ! ( cd "${dir}" && tofu fmt -check >/dev/null 2>&1 ); then
+    fail "${name}: not canonically formatted (tofu fmt)"
+  else
+    ok "${name}: formatted"
+  fi
+
+  ( cd "${dir}" && tofu init -backend=false -input=false >/dev/null 2>&1 ) || {
+    fail "${name}: tofu init failed"
+    return
+  }
+
+  if ( cd "${dir}" && tofu validate >/dev/null 2>&1 ); then
+    ok "${name}: validates"
+  else
+    fail "${name}: tofu validate failed"
+  fi
+}
+
+main() {
+  echo "== infrastructure root verification =="
+
+  local dir
+  for dir in "${ROOT}"/modules/*/; do
+    check_module "${dir}"
+  done
+
+  local root_env="${ROOT}/envs/lab"
+  [ -d "${root_env}" ] || { fail "envs/lab is missing; nothing composes the modules"; }
+
+  if [ -d "${root_env}" ]; then
+    check_module "${root_env}"
+
+    # The example must be usable, or the deployment guide sends the reader to a
+    # file that does not work.
+    if [ -f "${root_env}/terraform.tfvars.example" ]; then
+      ok "terraform.tfvars.example exists"
+    else
+      fail "terraform.tfvars.example is missing; the guide tells the reader to copy it"
+    fi
+
+    # A plan that reaches provider authentication is the strongest statement a
+    # machine without AWS credentials can make: every variable, validation and
+    # module wiring is exercised. "Invalid value", "Required variable" or a
+    # module output error means the configuration is wrong; an IMDS or
+    # credentials error means the configuration is right and only the account is
+    # missing.
+    if [ -f "${root_env}/terraform.tfvars.example" ]; then
+      local plan_out plan_status
+      plan_out="$( cd "${root_env}" && tofu plan -input=false -refresh=false \
+        -var-file=terraform.tfvars.example -no-color 2>&1 )"
+      if printf '%s' "${plan_out}" | grep -qE 'Invalid value|Required variable|Unsupported argument|Reference to undeclared|needs exactly|must be one of'; then
+        fail "envs/lab: the example configuration does not satisfy its own validation:"
+        printf '%s\n' "${plan_out}" | grep -E 'Invalid value|Required variable|needs exactly|must be one of' | head -4 >&2
+      elif printf '%s' "${plan_out}" | grep -qiE 'IMDS|credentials|AccessDenied|NoCredential|token'; then
+        ok "envs/lab: plan reaches AWS authentication with zero configuration errors"
+      elif printf '%s' "${plan_out}" | grep -q 'Plan:'; then
+        ok "envs/lab: plan produced a full plan"
+      else
+        fail "envs/lab: plan stopped for an unrecognised reason"
+        printf '%s\n' "${plan_out}" | tail -6 >&2
+      fi
+    fi
+  fi
+
+  echo
+  if [ "${fails}" -gt 0 ]; then
+    echo "  RESULT: FAIL (${fails} error(s))" >&2
+    exit 1
+  fi
+  echo "  RESULT: PASS"
+}
+
+main "$@"
