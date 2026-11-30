@@ -1,0 +1,136 @@
+variable "project" {
+  description = "Project tag, used in every resource name and as a tag."
+  type        = string
+  default     = "aegis"
+}
+
+variable "owner" {
+  description = "Owner tag. Required: an untagged resource cannot be attributed during teardown."
+  type        = string
+
+  validation {
+    condition     = length(trimspace(var.owner)) > 0
+    error_message = "owner must name the person or role accountable for destroying this."
+  }
+}
+
+variable "env" {
+  description = "Environment name. Determines resource names and tags."
+  type        = string
+  default     = "lab"
+}
+
+variable "expiry" {
+  description = "ISO date by which this stack must be destroyed. Required, because a lab resource without an expiry becomes permanent by accident."
+  type        = string
+
+  validation {
+    condition     = can(regex("^\\d{4}-\\d{2}-\\d{2}$", var.expiry))
+    error_message = "expiry must be an ISO date, YYYY-MM-DD."
+  }
+}
+
+# ------------------------------------------------------------------ placement
+variable "region" {
+  description = "AWS region. Left unset deliberately: no value is a safe default, and the choice drives price, AZ count and EKS version availability."
+  type        = string
+}
+
+variable "availability_zones" {
+  description = "Availability zones. ONE by default, matching the owner's single-AZ decision. Two or more is the production shape; see AWS_DEPLOYMENT_READINESS.md for what single-AZ loses."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.availability_zones) >= 1
+    error_message = "at least one availability zone is required."
+  }
+}
+
+variable "vpc_cidr" {
+  description = "VPC CIDR. /16 gives room for the pod network if the VPC CNI is used later."
+  type        = string
+  default     = "10.0.0.0/16"
+}
+
+variable "public_subnet_cidrs" {
+  description = "Public subnet CIDRs, one per AZ. A load balancer needs these."
+  type        = list(string)
+  default     = ["10.0.0.0/20"]
+}
+
+variable "private_subnet_cidrs" {
+  description = "Private subnet CIDRs, one per AZ. Nodes and the control plane ENIs live here."
+  type        = list(string)
+  default     = ["10.0.16.0/20"]
+}
+
+# ---------------------------------------------------------------------- cluster
+variable "kubernetes_version" {
+  description = "EKS control plane version. Pinned: a drifting minor changes behaviour under a running cluster."
+  type        = string
+  default     = "1.31"
+}
+
+variable "node_instance_types" {
+  description = "Node instance types. t4g is ARM64 and cheapest; the images are arm64-only, which is why this is not a free choice."
+  type        = list(string)
+  default     = ["t4g.small"]
+}
+
+variable "node_capacity_type" {
+  description = "ON_DEMAND or SPOT. SPOT is cheap and can be reclaimed, which is a failure mode worth meeting deliberately rather than by accident."
+  type        = string
+  default     = "SPOT"
+}
+
+variable "node_desired_size" {
+  type    = number
+  default = 2
+}
+
+variable "node_min_size" {
+  description = "Never zero: a self-drained cluster has no node to run the scheduler that would scale it back."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.node_min_size >= 1
+    error_message = "node_min_size must be at least 1."
+  }
+}
+
+variable "node_max_size" {
+  description = "A ceiling is a cost control, not an optimisation."
+  type        = number
+  default     = 3
+}
+
+variable "endpoint_public_access" {
+  description = "Expose the Kubernetes API outside the VPC. On by default in this lab because the operator is on a laptop; a production cluster should use a bastion or SSM instead."
+  type        = bool
+  default     = true
+}
+
+variable "public_access_cidrs" {
+  description = "CIDRs allowed to reach a public endpoint. Required when endpoint_public_access is true, and must not be 0.0.0.0/0. Run `curl -s https://checkip.amazonaws.com` and pass that address with /32."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = !contains(var.public_access_cidrs, "0.0.0.0/0")
+    error_message = "0.0.0.0/0 exposes the control plane to the internet. Use the operator's own address with /32."
+  }
+}
+
+# -------------------------------------------------------------------------- ECR
+variable "repository_names" {
+  type    = list(string)
+  default = ["aegis-api", "aegis-shipment"]
+}
+
+# ------------------------------------------------------------------ observability
+variable "log_retention_days" {
+  description = "EKS control-plane log retention. EKS keeps logs forever by default, which is a bill that grows silently."
+  type        = number
+  default     = 7
+}

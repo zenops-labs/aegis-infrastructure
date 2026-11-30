@@ -24,8 +24,8 @@ variable "env" {
   type        = string
 
   validation {
-    condition     = contains(["dev", "staging", "prod", "local"], var.env)
-    error_message = "env must be one of dev, staging, prod, local."
+    condition     = contains(["dev", "staging", "prod", "local", "lab"], var.env)
+    error_message = "env must be one of dev, staging, prod, local, lab."
   }
 }
 
@@ -46,12 +46,17 @@ variable "vpc_cidr" {
 }
 
 variable "availability_zones" {
-  description = "Two AZs, in order. Subnets are allocated one public and one private CIDR per AZ."
+  description = "AZs, in order. One public and one private subnet are allocated per AZ. One is the cost-optimised lab shape; two or more is the availability shape. See aegis-project/docs/AWS_DEPLOYMENT_READINESS.md for what a single AZ loses."
   type        = list(string)
 
+  # Deliberately not fixed at 2. The owner chose a single AZ to control cost, and
+  # an earlier version of this module rejected that: it demanded exactly two,
+  # which made the documented decision impossible to apply. The count is a
+  # deployment choice; what must hold is that subnets and AZs agree one-for-one,
+  # which is checked on the subnet variables.
   validation {
-    condition     = length(var.availability_zones) == 2
-    error_message = "exactly two availability zones are supported: the private tier spans both for EKS and RDS placement."
+    condition     = length(var.availability_zones) >= 1
+    error_message = "at least one availability zone is required."
   }
 }
 
@@ -60,9 +65,14 @@ variable "public_subnet_cidrs" {
   type        = list(string)
   default     = ["10.20.0.0/20", "10.20.16.0/20"]
 
+  # Must match availability_zones one-for-one, not equal 2. The count is a
+  # deployment choice: the owner chose a single AZ for cost, and a module that
+  # refuses fewer than two makes that choice impossible. A per-AZ mismatch is
+  # still rejected, because a subnet with no AZ is a routing bug that surfaces
+  # only when a node group tries to use it.
   validation {
-    condition     = length(var.public_subnet_cidrs) == 2
-    error_message = "public_subnet_cidrs needs exactly two entries, one per AZ."
+    condition     = length(var.public_subnet_cidrs) == length(var.availability_zones)
+    error_message = "public_subnet_cidrs needs exactly one entry per availability zone."
   }
 }
 
@@ -71,9 +81,14 @@ variable "private_subnet_cidrs" {
   type        = list(string)
   default     = ["10.20.32.0/20", "10.20.48.0/20"]
 
+  # Must match availability_zones one-for-one, not equal 2. The count is a
+  # deployment choice: the owner chose a single AZ for cost, and a module that
+  # refuses fewer than two makes that choice impossible. A per-AZ mismatch is
+  # still rejected, because a subnet with no AZ is a routing bug that surfaces
+  # only when a node group tries to use it.
   validation {
-    condition     = length(var.private_subnet_cidrs) == 2
-    error_message = "private_subnet_cidrs needs exactly two entries, one per AZ."
+    condition     = length(var.private_subnet_cidrs) == length(var.availability_zones)
+    error_message = "private_subnet_cidrs needs exactly one entry per availability zone."
   }
 }
 

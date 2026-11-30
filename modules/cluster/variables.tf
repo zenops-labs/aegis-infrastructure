@@ -24,8 +24,8 @@ variable "env" {
   type        = string
 
   validation {
-    condition     = contains(["dev", "staging", "prod", "local"], var.env)
-    error_message = "env must be one of dev, staging, prod, local."
+    condition     = contains(["dev", "staging", "prod", "local", "lab"], var.env)
+    error_message = "env must be one of dev, staging, prod, local, lab."
   }
 }
 
