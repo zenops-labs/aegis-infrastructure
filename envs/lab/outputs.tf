@@ -30,6 +30,11 @@ output "oidc_provider_arn" {
   value       = module.cluster.oidc_provider_arn
 }
 
+output "load_balancer_controller_role_arn" {
+  description = "Role for the AWS Load Balancer Controller, bound through Pod Identity to kube-system/aws-load-balancer-controller. Null when enable_load_balancer_controller is false."
+  value       = module.cluster.load_balancer_controller_role_arn
+}
+
 output "vpc_id" {
   value = module.network.vpc_id
 }
@@ -40,6 +45,7 @@ output "teardown_order" {
   value = [
     "1. Delete the Kubernetes workloads: kubectl delete -k aegis-gitops/overlays/<env>",
     "2. Delete any LoadBalancer Services, or their ELBs survive the cluster",
+    "   (with enable_load_balancer_controller = false no ELB can be created at all)",
     "3. tofu destroy in envs/${var.env} (node group, control plane, VPC)",
     "4. Confirm the ECR repositories are gone; images cost money while they exist",
     "5. tofu destroy in bootstrap/ only when no other environment uses that state bucket",

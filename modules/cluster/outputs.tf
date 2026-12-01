@@ -24,6 +24,11 @@ output "node_role_arn" {
   value       = aws_iam_role.node.arn
 }
 
+output "load_balancer_controller_role_arn" {
+  description = "Role the AWS Load Balancer Controller assumes through Pod Identity. Null when enable_load_balancer_controller is false. Put it on the kube-system/aws-load-balancer-controller service account annotation only if the chart is switched to IRSA; with Pod Identity the association is the binding and no annotation is needed."
+  value       = one(aws_iam_role.load_balancer_controller[*].arn)
+}
+
 output "oidc_provider_arn" {
   description = "OIDC provider ARN, used by Pod Identity and IRSA trust policies."
   value       = aws_iam_openid_connect_provider.this.arn

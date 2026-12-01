@@ -75,6 +75,20 @@ variable "node_instance_types" {
   description = "Node instance types. t4g is ARM64 and cheapest; the images are arm64-only, which is why this is not a free choice."
   type        = list(string)
   default     = ["t4g.small"]
+
+  validation {
+    # Mirrors modules/cluster. The module can be called without this root, so
+    # the same rule has to hold here or the guarantee depends on which root
+    # called it -- and this root is the one a reader edits.
+    #
+    # Why it exists: the service images are linux/arm64 only. An x86 node
+    # accepts the scheduling and then every container dies with `exec format
+    # error`, which looks like a bad image rather than a bad instance type.
+    condition = alltrue([
+      for t in var.node_instance_types : can(regex("^(t4g|m6g|m7g|c6g|c7g|r6g|r7g)\\.", t))
+    ])
+    error_message = "node_instance_types must all be Graviton (t4g, m6g/m7g, c6g/c7g, r6g/r7g) with a size suffix, because the container images are linux/arm64 only. An x86 node fails at runtime with exec format error."
+  }
 }
 
 variable "node_capacity_type" {
@@ -103,6 +117,12 @@ variable "node_max_size" {
   description = "A ceiling is a cost control, not an optimisation."
   type        = number
   default     = 3
+}
+
+variable "enable_load_balancer_controller" {
+  description = "Create the AWS Load Balancer Controller's Pod Identity agent, IAM policy and role. On by default; turn it off for a deployment that must not be able to create an ALB, because an ALB bills per hour whether or not anything uses it and outlives the cluster destroy."
+  type        = bool
+  default     = true
 }
 
 variable "endpoint_public_access" {
@@ -151,4 +171,17 @@ variable "flow_log_retention_days" {
   description = "VPC flow-log retention. Same reasoning as log_retention_days: bounded, not infinite."
   type        = number
   default     = 7
+}
+
+# ---------------------------------------------------------------------- budget
+variable "budget_alert_email" {
+  description = "Address AWS Budgets sends the threshold alerts to. Required with no default: a budget whose alert goes nowhere is a guardrail that reports nothing, and defaulting it would let that happen silently."
+  type        = string
+
+  validation {
+    # A malformed subscriber only fails at notification time, by which point the
+    # spend has happened. The shape is checked here, where a plan still stops.
+    condition     = can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.budget_alert_email))
+    error_message = "budget_alert_email must be a single email address, with no spaces and a domain containing a dot."
+  }
 }

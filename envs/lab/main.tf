@@ -159,6 +159,8 @@ module "cluster" {
   node_max_size             = var.node_max_size
   endpoint_public_access    = var.endpoint_public_access
   public_access_cidrs       = var.public_access_cidrs
+
+  enable_load_balancer_controller = var.enable_load_balancer_controller
 }
 
 # ------------------------------------------------------------------------ ECR
@@ -183,4 +185,76 @@ resource "aws_cloudwatch_log_group" "cluster" {
   name              = "/aws/eks/${module.cluster.cluster_name}/cluster"
   retention_in_days = var.log_retention_days
   kms_key_id        = aws_kms_key.main.arn
+}
+
+# ---------------------------------------------------------------------- budget
+#
+# A spend ceiling nobody is told about is not a ceiling. AWS Budgets does not
+# stop spending -- it reports against a limit -- so this is a guardrail that
+# produces an email, and the stopping is still a human running `tofu destroy`.
+#
+# MONTHLY, not DAILY. The ceiling is for the validation window (two to three
+# days of a lab cluster); daily would reset the counter every midnight and never
+# notice a stack that was left running for a week. Absolute spend is what the
+# ceiling is about, so it is measured over the month it accrues in. The account
+# should not exceed $15 in that month: if a 50% alert arrives, the stack is
+# roughly halfway through the approved window and the expiry tag is the next
+# thing to look at, not the next feature.
+resource "aws_budgets_budget" "monthly" {
+  name         = "${var.env}-${var.project}-monthly-ceiling"
+  budget_type  = "COST"
+  limit_amount = "15.0"
+  limit_unit   = "USD"
+  time_unit    = "MONTHLY"
+
+  # Scope. A budget with no filters covers the whole account, including anything
+  # a human creates by hand. Filtering on the mandatory tag means this measures
+  # the stack this repository built. The region filter is deliberately the
+  # single configured region rather than all of them: this root only ever
+  # creates resources here, and a region-wide budget would hide a second one.
+  #
+  # It cannot be narrowed further than this. AWS Budgets filters on account,
+  # tag, service, region, billing period and cost category -- not on a state
+  # file, a stack or a resource id -- so "the resources tofu created" is
+  # expressible only as the tag the provider stamps on them.
+  cost_filter {
+    name   = "TagKeyValue"
+    values = ["user:project=${var.project}"]
+  }
+
+  cost_filter {
+    name   = "Region"
+    values = [var.region]
+  }
+
+  notification {
+    comparison_operator        = "GREATER_THAN"
+    threshold                  = 50
+    threshold_type             = "PERCENTAGE"
+    notification_type          = "FORECASTED"
+    subscriber_email_addresses = [var.budget_alert_email]
+  }
+
+  notification {
+    comparison_operator        = "GREATER_THAN"
+    threshold                  = 50
+    threshold_type             = "PERCENTAGE"
+    notification_type          = "ACTUAL"
+    subscriber_email_addresses = [var.budget_alert_email]
+    # FORECASTED fires before the money is spent but is noisy -- it predicts from a
+    # few hours of data. ACTUAL fires when the money is gone. Both at 50%: one is
+    # early warning, the other is the settle-up.
+  }
+
+  notification {
+    comparison_operator        = "GREATER_THAN"
+    threshold                  = 80
+    threshold_type             = "PERCENTAGE"
+    notification_type          = "ACTUAL"
+    subscriber_email_addresses = [var.budget_alert_email]
+  }
+
+  # The 50% and 80% thresholds are percentages of the limit, so they stay in
+  # step with it if the ceiling is ever revised: 7.50 and 12.00 of 15.00 today,
+  # and no second number here that can drift away from the limit.
 }

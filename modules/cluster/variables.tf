@@ -66,9 +66,22 @@ variable "kms_key_arn" {
 }
 
 variable "node_instance_types" {
-  description = "Instance types for the managed node group. Two small instances beat one large one for failure isolation."
+  description = "Instance types for the managed node group. Two small instances beat one large one for failure isolation. Must be Graviton: the service images are linux/arm64 only."
   type        = list(string)
-  default     = ["t3.small"]
+  default     = ["t4g.small"]
+
+  validation {
+    # Every image this cluster runs is built for linux/arm64. An x86 node does
+    # not fail at plan time or at node join -- it accepts the pod, schedules it,
+    # and then the container exits with `exec format error`, which reads like a
+    # broken image during an apply-day panic. The architecture coupling belongs
+    # here, where the choice is made, so the only way to get an x86 node is to
+    # change this line deliberately rather than to pass a familiar type name.
+    condition = alltrue([
+      for t in var.node_instance_types : can(regex("^(t4g|m6g|m7g|c6g|c7g|r6g|r7g)\\.", t))
+    ])
+    error_message = "node_instance_types must all be Graviton (t4g, m6g/m7g, c6g/c7g, r6g/r7g) with a size suffix, because the container images are linux/arm64 only. An x86 node fails at runtime with exec format error."
+  }
 }
 
 variable "node_capacity_type" {
@@ -103,6 +116,12 @@ variable "node_max_size" {
   description = "Maximum node count. A ceiling is a cost control, not an optimisation."
   type        = number
   default     = 3
+}
+
+variable "enable_load_balancer_controller" {
+  description = "Create the AWS Load Balancer Controller's Pod Identity agent, IAM policy and role. On by default because the cluster needs an ingress path once ADR-0006 is accepted; off is the cost-conscious shape, where nothing can create an ALB and therefore nothing can bill per hour. Turning it off also removes an ELB that a LoadBalancer Service would otherwise leave behind after the cluster is destroyed."
+  type        = bool
+  default     = true
 }
 
 variable "endpoint_public_access" {

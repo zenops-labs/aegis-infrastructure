@@ -44,13 +44,27 @@ public_access_cidrs    = ["203.0.113.1/32"]
 
 # ---------------------------------------------------------------------------
 # Cluster shape. t4g is ARM64 and cheapest; the images are arm64-only, so this
-# is not a free choice -- an amd64 node will fail to run them.
+# is not a free choice -- an amd64 node will fail to run them. Both
+# node_instance_types variables reject anything outside t4g/m6g/m7g/c6g/c7g/
+# r6g/r7g, because an x86 node fails at run time with `exec format error`
+# rather than at plan time.
 kubernetes_version  = "1.31"
 node_instance_types = ["t4g.small"]
 node_capacity_type  = "SPOT"
 node_desired_size   = 2
 node_min_size       = 1
 node_max_size       = 3
+
+# The AWS Load Balancer Controller's Pod Identity agent, role and policy. On by
+# default. Set to false for the cheapest possible stack: nothing can then create
+# an ALB, which is the largest per-hour line in the cost model and the resource
+# most likely to be left behind by a destroy.
+enable_load_balancer_controller = true
+
+# ---------------------------------------------------------------------------
+# AWS Budgets alerts. REQUIRED, no default: a budget whose alert goes nowhere
+# reports nothing. Use an address that will still be read in three days.
+budget_alert_email = "you@example.com"
 
 # EKS keeps control-plane logs forever by default, which bills indefinitely.
 log_retention_days = 7

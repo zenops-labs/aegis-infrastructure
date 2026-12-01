@@ -1,5 +1,6 @@
-# EKS cluster module: control plane, managed node group, OIDC provider and the
-# three IAM roles EKS requires.
+# EKS cluster module: control plane, managed node group, OIDC provider, the
+# three IAM roles EKS requires, and -- when enabled -- the AWS Load Balancer
+# Controller's Pod Identity path.
 #
 # This is real cloud code. It has never been planned against real AWS, because
 # there is no account (Q-03) and no spend ceiling (Q-04). It has also not been
@@ -141,6 +142,289 @@ resource "aws_eks_node_group" "default" {
     aws_iam_role_policy_attachment.node_cni,
     aws_iam_role_policy_attachment.node_registry,
   ]
+}
+
+# --------------------------------------------------------- load balancer controller
+#
+# Pod Identity, not IRSA (ADR-0011): the role is assumed by the EKS Pod
+# Identity service principal and is bound to a service account by an EKS
+# association, so no OIDC trust annotation and no per-cluster trust policy edit
+# is needed. The OIDC provider below stays because other add-ons still use it.
+#
+# Everything here is gated on one switch. With it off, no agent runs, no role
+# exists, and -- the point -- no controller can create an ALB, so the largest
+# per-hour line in the cost model is not reachable at all.
+
+resource "aws_eks_addon" "pod_identity_agent" {
+  count = var.enable_load_balancer_controller ? 1 : 0
+
+  cluster_name = aws_eks_cluster.this.name
+
+  # EKS ships a default version per cluster version and the provider resolves
+  # it when addon_version is omitted, so the pin follows the cluster version
+  # instead of drifting on its own. Conflicts are resolved on create only: on
+  # update the EKS-managed value wins, so a re-apply does not fight a rollout
+  # that EKS has already started.
+  addon_name                  = "eks-pod-identity-agent"
+  resolve_conflicts_on_create = "OVERWRITE"
+  resolve_conflicts_on_update = "PRESERVE"
+
+  tags = merge(local.tags, { Name = "${local.cluster_name}-pod-identity-agent" })
+
+  # The add-on runs a DaemonSet on every node, so the node group has to exist
+  # first; otherwise it reports itself healthy with nothing to schedule onto.
+  depends_on = [aws_eks_node_group.default]
+}
+
+resource "aws_iam_role" "load_balancer_controller" {
+  count = var.enable_load_balancer_controller ? 1 : 0
+
+  name        = "${local.cluster_name}-load-balancer-controller"
+  description = "AWS Load Balancer Controller in kube-system. Assumed through EKS Pod Identity, never by a node or a human."
+
+  # Both actions are required by Pod Identity. `sts:TagSession` is not optional
+  # decoration: the agent attaches kubernetes-namespace, kubernetes-service-account
+  # and eks-cluster-arn as session tags, and a trust policy without it fails the
+  # AssumeRoleForPodIdentity call with an error that names only the service
+  # principal.
+  #
+  # Not restricted with aws:SourceOrgId: that condition keys off an AWS
+  # Organizations organization, and this project runs in a standalone account.
+  # The association below already names one cluster and one service account.
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "pods.eks.amazonaws.com" }
+      Action    = ["sts:AssumeRole", "sts:TagSession"]
+    }]
+  })
+
+  tags = merge(local.tags, { Name = "${local.cluster_name}-load-balancer-controller" })
+}
+
+# The upstream policy document, version v2.7.2, from
+# kubernetes-sigs/aws-load-balancer-controller
+# docs/install/iam_policy.json (fetched 2026-12-01). It is not an AWS managed
+# policy, so it has to be carried here.
+#
+# Reproduced statement for statement rather than tightened. The action list is
+# load-bearing: a missing `ec2:Describe*` produces a load balancer with no
+# targets and no clear error, and a dropped conditional statement lets the
+# controller stamp its cluster tag on a security group it does not own. A
+# half-correct policy is worse than a visible failure, so do not edit this by
+# hand -- replace the whole document from the upstream release, and change the
+# version in this comment with it.
+resource "aws_iam_policy" "load_balancer_controller" {
+  count = var.enable_load_balancer_controller ? 1 : 0
+
+  name        = "${local.cluster_name}-AWSLoadBalancerController"
+  description = "AWS Load Balancer Controller permissions, upstream v2.7.2, created locally because no AWS managed policy carries them."
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Action    = ["iam:CreateServiceLinkedRole"]
+        Resource  = "*"
+        Condition = { StringEquals = { "iam:AWSServiceName" = "elasticloadbalancing.amazonaws.com" } }
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "ec2:DescribeAccountAttributes",
+          "ec2:DescribeAddresses",
+          "ec2:DescribeAvailabilityZones",
+          "ec2:DescribeInternetGateways",
+          "ec2:DescribeVpcs",
+          "ec2:DescribeVpcPeeringConnections",
+          "ec2:DescribeSubnets",
+          "ec2:DescribeSecurityGroups",
+          "ec2:DescribeInstances",
+          "ec2:DescribeNetworkInterfaces",
+          "ec2:DescribeTags",
+          "ec2:GetCoipPoolUsage",
+          "ec2:DescribeCoipPools",
+          "elasticloadbalancing:DescribeLoadBalancers",
+          "elasticloadbalancing:DescribeLoadBalancerAttributes",
+          "elasticloadbalancing:DescribeListeners",
+          "elasticloadbalancing:DescribeListenerCertificates",
+          "elasticloadbalancing:DescribeSSLPolicies",
+          "elasticloadbalancing:DescribeRules",
+          "elasticloadbalancing:DescribeTargetGroups",
+          "elasticloadbalancing:DescribeTargetGroupAttributes",
+          "elasticloadbalancing:DescribeTargetHealth",
+          "elasticloadbalancing:DescribeTags",
+          "elasticloadbalancing:DescribeTrustStores",
+        ]
+        Resource = "*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "cognito-idp:DescribeUserPoolClient",
+          "acm:ListCertificates",
+          "acm:DescribeCertificate",
+          "iam:ListServerCertificates",
+          "iam:GetServerCertificate",
+          "waf-regional:GetWebACL",
+          "waf-regional:GetWebACLForResource",
+          "waf-regional:AssociateWebACL",
+          "waf-regional:DisassociateWebACL",
+          "wafv2:GetWebACL",
+          "wafv2:GetWebACLForResource",
+          "wafv2:AssociateWebACL",
+          "wafv2:DisassociateWebACL",
+          "shield:GetSubscriptionState",
+          "shield:DescribeProtection",
+          "shield:CreateProtection",
+          "shield:DeleteProtection",
+        ]
+        Resource = "*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress"]
+        Resource = "*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["ec2:CreateSecurityGroup"]
+        Resource = "*"
+      },
+      {
+        # Tagging at creation, restricted to the create call and to a request
+        # that already carries the cluster tag.
+        Effect   = "Allow"
+        Action   = ["ec2:CreateTags"]
+        Resource = "arn:aws:ec2:*:*:security-group/*"
+        Condition = {
+          StringEquals = { "ec2:CreateAction" = "CreateSecurityGroup" }
+          Null         = { "aws:RequestTag/elbv2.k8s.aws/cluster" = "false" }
+        }
+      },
+      {
+        # Tag changes only where the group is not yet controller-owned (request
+        # tag null) or already is (resource tag present).
+        Effect   = "Allow"
+        Action   = ["ec2:CreateTags", "ec2:DeleteTags"]
+        Resource = "arn:aws:ec2:*:*:security-group/*"
+        Condition = {
+          Null = {
+            "aws:RequestTag/elbv2.k8s.aws/cluster"  = "true"
+            "aws:ResourceTag/elbv2.k8s.aws/cluster" = "false"
+          }
+        }
+      },
+      {
+        # Security group lifecycle acts only on groups carrying the cluster
+        # tag, so the controller cannot delete one a human made.
+        Effect   = "Allow"
+        Action   = ["ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress", "ec2:DeleteSecurityGroup"]
+        Resource = "*"
+        Condition = {
+          Null = { "aws:ResourceTag/elbv2.k8s.aws/cluster" = "false" }
+        }
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["elasticloadbalancing:CreateLoadBalancer", "elasticloadbalancing:CreateTargetGroup"]
+        Resource = "*"
+        Condition = {
+          Null = { "aws:RequestTag/elbv2.k8s.aws/cluster" = "false" }
+        }
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["elasticloadbalancing:CreateListener", "elasticloadbalancing:DeleteListener", "elasticloadbalancing:CreateRule", "elasticloadbalancing:DeleteRule"]
+        Resource = "*"
+      },
+      {
+        Effect = "Allow"
+        Action = ["elasticloadbalancing:AddTags", "elasticloadbalancing:RemoveTags"]
+        Resource = [
+          "arn:aws:elasticloadbalancing:*:*:targetgroup/*/*",
+          "arn:aws:elasticloadbalancing:*:*:loadbalancer/net/*/*",
+          "arn:aws:elasticloadbalancing:*:*:loadbalancer/app/*/*",
+        ]
+        Condition = {
+          Null = {
+            "aws:RequestTag/elbv2.k8s.aws/cluster"  = "true"
+            "aws:ResourceTag/elbv2.k8s.aws/cluster" = "false"
+          }
+        }
+      },
+      {
+        Effect = "Allow"
+        Action = ["elasticloadbalancing:AddTags", "elasticloadbalancing:RemoveTags"]
+        Resource = [
+          "arn:aws:elasticloadbalancing:*:*:listener/net/*/*/*",
+          "arn:aws:elasticloadbalancing:*:*:listener/app/*/*/*",
+          "arn:aws:elasticloadbalancing:*:*:listener-rule/net/*/*/*",
+          "arn:aws:elasticloadbalancing:*:*:listener-rule/app/*/*/*",
+        ]
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "elasticloadbalancing:ModifyLoadBalancerAttributes",
+          "elasticloadbalancing:SetIpAddressType",
+          "elasticloadbalancing:SetSecurityGroups",
+          "elasticloadbalancing:SetSubnets",
+          "elasticloadbalancing:DeleteLoadBalancer",
+          "elasticloadbalancing:ModifyTargetGroup",
+          "elasticloadbalancing:ModifyTargetGroupAttributes",
+          "elasticloadbalancing:DeleteTargetGroup",
+        ]
+        Resource  = "*"
+        Condition = { Null = { "aws:ResourceTag/elbv2.k8s.aws/cluster" = "false" } }
+      },
+      {
+        Effect = "Allow"
+        Action = ["elasticloadbalancing:AddTags"]
+        Resource = [
+          "arn:aws:elasticloadbalancing:*:*:targetgroup/*/*",
+          "arn:aws:elasticloadbalancing:*:*:loadbalancer/net/*/*",
+          "arn:aws:elasticloadbalancing:*:*:loadbalancer/app/*/*",
+        ]
+        Condition = {
+          StringEquals = { "elasticloadbalancing:CreateAction" = ["CreateTargetGroup", "CreateLoadBalancer"] }
+          Null         = { "aws:RequestTag/elbv2.k8s.aws/cluster" = "false" }
+        }
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["elasticloadbalancing:RegisterTargets", "elasticloadbalancing:DeregisterTargets"]
+        Resource = "arn:aws:elasticloadbalancing:*:*:targetgroup/*/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["elasticloadbalancing:SetWebAcl", "elasticloadbalancing:ModifyListener", "elasticloadbalancing:AddListenerCertificates", "elasticloadbalancing:RemoveListenerCertificates", "elasticloadbalancing:ModifyRule"]
+        Resource = "*"
+      },
+    ]
+  })
+
+  tags = merge(local.tags, { Name = "${local.cluster_name}-AWSLoadBalancerController" })
+}
+
+resource "aws_iam_role_policy_attachment" "load_balancer_controller" {
+  count = var.enable_load_balancer_controller ? 1 : 0
+
+  role       = aws_iam_role.load_balancer_controller[0].name
+  policy_arn = aws_iam_policy.load_balancer_controller[0].arn
+}
+
+resource "aws_eks_pod_identity_association" "load_balancer_controller" {
+  count = var.enable_load_balancer_controller ? 1 : 0
+
+  cluster_name    = aws_eks_cluster.this.name
+  namespace       = "kube-system"
+  service_account = "aws-load-balancer-controller"
+  role_arn        = aws_iam_role.load_balancer_controller[0].arn
+
+  tags = merge(local.tags, { Name = "${local.cluster_name}-load-balancer-controller" })
 }
 
 # ------------------------------------------------------------------ OIDC provider
