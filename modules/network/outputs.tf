@@ -33,7 +33,7 @@ output "public_route_table_id" {
 }
 
 output "private_route_table_ids" {
-  description = "Private route tables, in availability_zones order. Currently they hold only the local route."
+  description = "Private route tables, in availability_zones order. Each holds a 0.0.0.0/0 route to the shared NAT gateway."
   value       = aws_route_table.private[*].id
 }
 

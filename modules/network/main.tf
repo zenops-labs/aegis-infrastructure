@@ -190,10 +190,66 @@ resource "aws_route_table_association" "private" {
   route_table_id = aws_route_table.private[count.index].id
 }
 
-# There is deliberately no NAT gateway and no route to one. A NAT gateway is
-# the largest recurring network cost, and the emulator layer cannot forward a
-# packet so it could not be exercised there either. Adding it is a separate,
-# cost-approved change and is additive to the route tables above.
+# One NAT gateway in the FIRST public subnet, shared by every private route
+# table. Nodes run in the private subnets and have no route to the internet any
+# other way, so without this an apply produces a cluster whose every pod fails
+# with ImagePullBackOff: the nodes cannot reach ECR for an image, STS for the
+# node role credentials, or the cluster's OIDC issuer for the discovery document.
+#
+# Exactly one because it is the largest recurring network cost in the stack
+# (~$0.048/h plus $0.005/h for its public IPv4, about $1.27/day) and the approved
+# ceiling is USD 15.00 over a 2-day window. One gateway per AZ would multiply
+# that by the AZ count and buy nothing a two-day lab can measure.
+#
+# The trade-off is deliberate and has two halves:
+#   - the gateway is a single failure domain. If its AZ degrades, private subnets
+#     in every AZ lose egress, not just its own.
+#   - nodes in the OTHER AZ egress through it across an AZ boundary, so their
+#     data is billed at the cross-AZ inter-AZ rate on top of NAT processing.
+#
+# Restoring per-AZ gateways is additive: add an aws_eip and an aws_nat_gateway per
+# AZ, then set nat_gateway_id = aws_nat_gateway.this[count.index].id in the route
+# below. The per-AZ private route tables already exist for it.
+resource "aws_eip" "nat" {
+  # State the domain, do not rely on the default: an EC2-Classic address is no
+  # longer creatable here, but an unset attribute reads to the next reviewer as
+  # though the value were undecided.
+  domain = "vpc"
+
+  tags = merge(local.tags, { Name = "${var.env}-${var.project}-nat" })
+}
+
+resource "aws_nat_gateway" "this" {
+  # The public subnet objects directly rather than an output index, so OpenTofu
+  # derives the dependency from the reference instead of a depends_on that a
+  # later edit could drop.
+  allocation_id = aws_eip.nat.id
+  subnet_id     = aws_subnet.public[0].id
+
+  # The gateway is placed in a public subnet, and a public subnet is public only
+  # through its route to the internet gateway. Creating the route first means an
+  # apply cannot leave a gateway that exists but cannot reach AWS, which would
+  # surface later as an image pull timeout with no error naming the cause.
+  depends_on = [aws_internet_gateway.this]
+
+  tags = merge(local.tags, { Name = "${var.env}-${var.project}-nat" })
+}
+
+# One default route per private route table, all through the same gateway. This
+# is egress on the private tier -- the pods' route to ECR, STS and telemetry --
+# and not a path inbound to anything: no security-group ingress rule, and no
+# database rule, refers to it.
+#
+# It carries no tags because `aws_route` has no tags argument in this provider
+# version. That is the one resource here the mandatory four cannot reach, so the
+# residual scan should find the gateway it points at instead of the route.
+resource "aws_route" "private_nat" {
+  count = local.az_count
+
+  route_table_id         = aws_route_table.private[count.index].id
+  destination_cidr_block = "0.0.0.0/0"
+  nat_gateway_id         = aws_nat_gateway.this.id
+}
 
 # --- security groups -------------------------------------------------------
 

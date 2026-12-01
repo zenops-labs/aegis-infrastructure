@@ -49,6 +49,7 @@ output "teardown_order" {
     "3. tofu destroy in envs/${var.env} (node group, control plane, VPC)",
     "4. Confirm the ECR repositories are gone; images cost money while they exist",
     "5. tofu destroy in bootstrap/ only when no other environment uses that state bucket",
-    "6. Check the Billing console for the region: a forgotten NAT gateway is the usual survivor",
+    "6. Check the Billing console for the region: the NAT gateway and its elastic",
+    "   IP are the usual survivors, and both keep billing every hour",
   ]
 }

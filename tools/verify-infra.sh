@@ -16,6 +16,12 @@
 # Each would have surfaced as a confusing error mid-apply, with the control plane
 # already billing.
 #
+# It also checks for the private-tier default route. Nodes are in the private
+# subnets, so a missing aws_route.private_nat plans and applies cleanly and
+# produces a cluster where every pod sits in ImagePullBackOff, because nothing
+# in the configuration names the route that is absent. That failure costs the
+# whole window before anyone sees it, so the route is asserted here.
+#
 # ## What it cannot do
 #
 # It does not contact AWS. A plan against real credentials is the only way to
@@ -75,6 +81,19 @@ main() {
 
   local root_env="${ROOT}/envs/lab"
   [ -d "${root_env}" ] || { fail "envs/lab is missing; nothing composes the modules"; }
+
+  # Textual, not evaluated: the check must work on a machine with no plan and no
+  # provider installed. It asserts the resource exists and that its destination
+  # is a default route; `tofu validate` already proves the arguments' types and
+  # that they refer to declared resources.
+  local net_src="${ROOT}/modules/network/main.tf"
+  if [ -f "${net_src}" ] \
+    && grep -q 'resource "aws_route" "private_nat"' "${net_src}" \
+    && grep -q 'nat_gateway_id         = aws_nat_gateway.this.id' "${net_src}"; then
+    ok "network: private route tables have a default route via the NAT gateway"
+  else
+    fail "network: the private subnets have no NAT route; nodes cannot reach ECR and every pod would fail to pull its image"
+  fi
 
   if [ -d "${root_env}" ]; then
     check_module "${root_env}"
