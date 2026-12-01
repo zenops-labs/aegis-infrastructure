@@ -213,14 +213,31 @@ resource "aws_budgets_budget" "monthly" {
   # single configured region rather than all of them: this root only ever
   # creates resources here, and a region-wide budget would hide a second one.
   #
-  # It cannot be narrowed further than this. AWS Budgets filters on account,
-  # tag, service, region, billing period and cost category -- not on a state
-  # file, a stack or a resource id -- so "the resources tofu created" is
-  # expressible only as the tag the provider stamps on them.
-  cost_filter {
-    name   = "TagKeyValue"
-    values = ["user:project=${var.project}"]
-  }
+  # The tag filter is COMMENTED OUT, and that is a real apply result rather
+  # than caution. AWS refuses a `user:project` filter with:
+  #
+  #   InvalidParameterException: user:project=aegis is not comply with any
+  #   available filter key
+  #
+  # A cost-allocation tag only exists as a filter key after it has been
+  # ACTIVATED in Billing, and activation needs account-level access this
+  # account does not grant:
+  #
+  #   AccessDeniedException: Linked account doesn't have access to cost
+  #   allocation tags
+  #
+  # So the tag cannot be used yet, and leaving it in would have meant no budget
+  # at all - the one guardrail whose whole purpose is to exist when nobody is
+  # watching. Region-only is coarser but real. The account holds nothing else in
+  # ap-southeast-2, so today it measures this stack exactly.
+  #
+  # To tighten it later: activate `project` under Billing > Cost allocation
+  # tags, then restore the three lines below.
+  #
+  # cost_filter {
+  #   name   = "TagKeyValue"
+  #   values = ["user:project=${var.project}"]
+  # }
 
   cost_filter {
     name   = "Region"

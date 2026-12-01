@@ -95,6 +95,26 @@ variable "node_capacity_type" {
   }
 }
 
+# The AMI architecture is a SECOND field from the instance type, and the first
+# real apply proved the two can disagree: `t4g.small` is a valid Graviton type,
+# but with ami_type unset EKS defaulted to AL2023_x86_64_STANDARD and rejected
+# the node group after the control plane was already running and billing.
+#
+# The instance-type validation above could not catch that, because it only ever
+# inspects the instance-type string. Setting ami_type explicitly in the node
+# group is the fix; this variable exists so the value is not a literal buried
+# in a resource, and so its single legal value is stated where it can be read.
+variable "node_ami_type" {
+  description = "EKS node AMI type. AL2023_ARM_64_STANDARD, because every node is Graviton and every image is linux/arm64."
+  type        = string
+  default     = "AL2023_ARM_64_STANDARD"
+
+  validation {
+    condition     = var.node_ami_type == "AL2023_ARM_64_STANDARD"
+    error_message = "node_ami_type must be AL2023_ARM_64_STANDARD. Any _x86_64_ AMI type is rejected by EKS against a t4g instance type, and accepting one here would only move that error from plan time to apply time - after the control plane is already running."
+  }
+}
+
 variable "node_desired_size" {
   description = "Desired node count."
   type        = number

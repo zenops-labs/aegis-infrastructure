@@ -110,6 +110,25 @@ resource "aws_eks_node_group" "default" {
   instance_types  = var.node_instance_types
   capacity_type   = var.node_capacity_type
 
+  # ami_type is EXPLICIT, and that is the whole fix for a real apply failure.
+  #
+  # Left unset, EKS chooses AL2023_x86_64_STANDARD. On a t4g (Graviton) instance
+  # type the apply is then rejected with:
+  #
+  #   InvalidParameterException: Node group instance type t4g.small is not
+  #   compatible with the requested amiType AL2023_x86_64_STANDARD
+  #
+  # The Graviton `validation` on node_instance_types did NOT catch this, and
+  # could not: that rule checks the instance-type STRING is a Graviton family,
+  # which it is. The architecture of the AMI is a separate field, and leaving it
+  # to a default meant a plan that was valid could not be applied. Plan-time
+  # validation of one input does not imply the other inputs are right.
+  #
+  # AL2023_ARM_64_STANDARD rather than AL2_ARM_64: AL2023 is the current line,
+  # and the images are built FROM arm64 distroless on bookworm, which needs
+  # nothing AL2-specific.
+  ami_type = var.node_ami_type
+
   scaling_config {
     desired_size = var.node_desired_size
     min_size     = var.node_min_size

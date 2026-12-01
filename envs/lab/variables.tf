@@ -98,8 +98,26 @@ variable "node_capacity_type" {
 }
 
 variable "node_desired_size" {
+  # Three, not two, and the reason is a hard ENI limit rather than CPU.
+  #
+  # A t4g.small allocates 11 pods per node (the VPC CNI ceiling for its
+  # instance class), so two nodes give 22 slots. The stack needs roughly 33:
+  # Argo CD is nine pods on its own, kube-system takes eight, and each of the
+  # three environment overlays runs two Deployments plus a database and a
+  # broker. The first real apply proved it - the Argo CD redis init job could
+  # not schedule at all:
+  #
+  #   0/2 nodes are available: 2 Too many pods
+  #
+  # Three nodes give 33 slots, which fits with no headroom. The ALB controller
+  # runs one replica in this lab for that reason rather than two.
+  #
+  # This is not a CPU decision and raising the instance size would not be the
+  # equivalent fix: a t4g.medium gives 17 slots per node at roughly twice the
+  # hourly cost, so two nodes would be both smaller and dearer than three
+  # small ones.
   type    = number
-  default = 2
+  default = 3
 }
 
 variable "node_min_size" {
@@ -116,7 +134,11 @@ variable "node_min_size" {
 variable "node_max_size" {
   description = "A ceiling is a cost control, not an optimisation."
   type        = number
-  default     = 3
+  # Four, so a rolling update has somewhere to put the replacement node while
+  # the old one drains. A max_size equal to desired_size makes max_unavailable
+  # the only lever, and that removes capacity during the update instead of
+  # adding it.
+  default = 4
 }
 
 variable "enable_load_balancer_controller" {
