@@ -32,9 +32,27 @@ locals {
 }
 
 resource "aws_ecr_repository" "this" {
-  for_each = toset(var.repository_names)
+  # One repository per (namespace, service). The namespace defaults to
+  # `var.env`, which is the single-environment case, but the overlays in
+  # aegis-gitops carry per-environment repository PATHS (`dev/aegis-api`,
+  # `staging/aegis-api`) because a namespace is a Kubernetes fact, not an AWS
+  # account boundary. Coupling the two meant the overlays referenced
+  # repositories that this module would never create: `lab/aegis-api` existed
+  # and `dev/aegis-api` did not, so an EKS deploy would fail to pull.
+  #
+  # Decoupling them is the fix, and it costs three extra repositories. An ECR
+  # repository holds no data until something is pushed, so three empty ones
+  # are free; the alternative was renaming the Kubernetes namespaces to match
+  # an AWS naming accident, which would have been the tail wagging the dog.
+  for_each = toset(flatten([
+    for ns in var.namespaces : [
+      for n in var.repository_names : "${ns}/${n}"
+    ]
+  ]))
 
-  name                 = "${var.env}/${each.value}"
+  # for_each keys are the full path, so `name` is the key verbatim. Splitting it
+  # back into parts here would be a second place for the two to disagree.
+  name                 = each.key
   image_tag_mutability = "IMMUTABLE"
 
   image_scanning_configuration {
