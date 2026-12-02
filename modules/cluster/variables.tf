@@ -56,7 +56,19 @@ variable "private_subnet_ids" {
 }
 
 variable "cluster_security_group_id" {
-  description = "Security group for the control plane, from the network module."
+  description = <<-EOT
+    Security group from the network module attached to the control plane ENIs.
+
+    The name is historical. It is the network module's `nodes` group, not the
+    group EKS creates for the cluster: an EKS cluster always keeps its own
+    managed group, and this one is attached *in addition* so a rule that names
+    this group can be written without knowing the EKS-generated ID.
+
+    It is NOT used as the node group's security group. That was tried and
+    produced a node group that never became ACTIVE, because the group has no
+    ingress rules; the launch template now leaves the field to EKS. See the
+    comment on `aws_launch_template.nodes`.
+  EOT
   type        = string
 }
 
@@ -192,5 +204,49 @@ variable "operator_role_arns" {
       for arn in var.operator_role_arns : can(regex("^arn:aws:iam::\\d{12}:role/", arn))
     ])
     error_message = "operator_role_arns must contain IAM ROLE ARNs (arn:aws:iam::<12 digits>:role/...), not users, groups or STS session ARNs. An assumed-role ARN is rejected at apply time with 'invalid principal'."
+  }
+}
+
+variable "enable_network_policy" {
+  description = <<-EOT
+    Adopt the VPC CNI as a managed add-on with `enableNetworkPolicy: "true"`.
+
+    NetworkPolicy objects are inert without an enforcing dataplane. On this
+    cluster they were applied for weeks while `dev -> staging` stayed reachable,
+    because the CNI ran with `--enable-network-policy=false` and no policy agent
+    existed. The policies proved nothing; they only described an intent.
+
+    Turning this on starts the aws-network-policy-agent container inside
+    `aws-node`. It is a cluster-wide change with a real blast radius: a policy
+    that is missing an allow will start dropping traffic that used to work. Test
+    the allowed paths, not only the denied one, before believing it.
+  EOT
+  type        = bool
+  default     = true
+}
+
+variable "vpc_cni_addon_version" {
+  description = <<-EOT
+    The exact VPC CNI add-on build to install.
+
+    Pinned rather than defaulted to the cluster-version default, because this
+    add-on is being ADOPTED over a self-managed CNI that is already running. If
+    the version also changed, a failure could not be attributed to the
+    configuration or to the version, and recovering would mean guessing which.
+
+    The value must match, or deliberately supersede, the image in the running
+    `aws-node` DaemonSet. Read it with:
+
+      kubectl -n kube-system get ds aws-node \
+        -o jsonpath='{.spec.template.spec.containers[0].image}'
+
+    and take the tag after the final colon, for example `v1.22.4-eksbuild.14`.
+  EOT
+  type        = string
+  default     = "v1.22.4-eksbuild.14"
+
+  validation {
+    condition     = can(regex("^v\\d+\\.\\d+\\.\\d+-eksbuild\\.\\d+$", var.vpc_cni_addon_version))
+    error_message = "vpc_cni_addon_version must look like v1.22.4-eksbuild.14. A bare image tag or 'latest' is rejected: the add-on API resolves a version string, not an image reference, and 'latest' makes the pin meaningless."
   }
 }

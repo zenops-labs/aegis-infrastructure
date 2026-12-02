@@ -162,6 +162,13 @@ module "cluster" {
 
   enable_load_balancer_controller = var.enable_load_balancer_controller
 
+  # Policy enforcement is a cluster-level decision, so the root states it
+  # explicitly rather than inheriting the module default. The comment in
+  # modules/cluster explains why the CNI is adopted rather than left
+  # self-managed.
+  enable_network_policy = var.enable_network_policy
+  vpc_cni_addon_version = var.vpc_cni_addon_version
+
   # The IAM role the operator assumed to run this apply gets cluster-admin, so
   # a fresh apply produces a cluster that kubectl can actually reach.
   #

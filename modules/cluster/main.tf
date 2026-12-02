@@ -136,13 +136,97 @@ resource "aws_eks_access_policy_association" "operator_admin" {
   depends_on = [aws_eks_access_entry.operator]
 }
 
+# ------------------------------------------------------------ node launch template
+#
+# The node group had NO launch template, so the IMDS posture was whatever EKS
+# chose. It chose correctly -- `HttpTokens: required`, hop limit 1 -- but that is
+# an EKS default, not a decision this repository makes. A default can change, and
+# nothing in the IaC would have shown the change in a diff.
+#
+# Codified explicitly so the posture is reviewable and drift is detectable:
+#
+#   http_tokens = "required"          IMDSv2 only; a v1 request is refused.
+#   hop_limit   = 1                   Only the node itself (hostNetwork) reaches
+#                                     IMDS. A pod cannot, which removes the
+#                                     credential-theft path that IMDSv1 leaves open.
+#
+# `aws-node` runs with hostNetwork, so one hop is enough for the CNI to read the
+# instance role. Pod Identity, not IMDS, supplies the load balancer controller,
+# so no workload needs a second hop.
+#
+# No key_name and no user_data: there is no bastion and no SSH. `kubectl debug`
+# covers the case that would tempt someone to add one.
+resource "aws_launch_template" "nodes" {
+  # name_prefix, not name. A launch template is immutable: changing it produces a
+  # new version, and replacing the node group requires a template that can exist
+  # twice at once. A fixed name would collide during create_before_destroy.
+  name_prefix = "${local.cluster_name}-nodes-"
+
+  description = "EKS ${local.cluster_name} nodes: IMDSv2 enforced, hop limit 1, no SSH."
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+    instance_metadata_tags      = "disabled"
+  }
+
+  # NO vpc_security_group_ids, and this is a measured decision rather than an
+  # omission.
+  #
+  # The first version of this template attached the network module's
+  # `lab-aegis-nodes` group. That group has an explicit egress rule and NO
+  # ingress rules at all -- the module creates the group with the description
+  # "ingress from the cluster group" but nothing ever creates those rules. The
+  # result was a node group that never became ACTIVE: EKS launched three
+  # instances, none of them authenticated, and EKS replaced them twice.
+  #
+  # The mechanism is the private API endpoint. `endpoint_private_access = true`
+  # and `public_access_cidrs` permits only the operator's address, so a node
+  # reaches the API through the VPC ENIs, which carry the EKS-managed cluster
+  # security group. That group allows ingress from itself and from the ALB
+  # group, and from nothing else -- so a node in a different group cannot open a
+  # connection to :443 and cannot register.
+  #
+  # Omitting the field makes EKS attach the cluster security group, which is
+  # exactly what a node group without a launch template gets and what the
+  # cluster was proven to run with for hours. Attaching the unused node group as
+  # well would only re-open the "which group is authoritative" question without
+  # adding a rule.
+  #
+  # The dead node security group is a real defect in modules/network; it is
+  # recorded rather than fixed here, because fixing it means deciding the full
+  # node ingress set (pods, ALB target groups, node-to-node) in the same change
+  # as the IMDS hardening, which would make a failure ambiguous.
+
+  tag_specifications {
+    resource_type = "instance"
+    tags          = merge(local.tags, { Name = "${local.cluster_name}-node" })
+  }
+
+  tag_specifications {
+    resource_type = "volume"
+    tags          = merge(local.tags, { Name = "${local.cluster_name}-node" })
+  }
+
+  tags = merge(local.tags, { Name = "${local.cluster_name}-nodes" })
+}
+
 resource "aws_eks_node_group" "default" {
-  cluster_name    = aws_eks_cluster.this.name
-  node_group_name = "default"
-  node_role_arn   = aws_iam_role.node.arn
-  subnet_ids      = var.private_subnet_ids
-  instance_types  = var.node_instance_types
-  capacity_type   = var.node_capacity_type
+  cluster_name = aws_eks_cluster.this.name
+
+  # A PREFIX, not a fixed name, for one operational reason: adding a launch
+  # template to an existing managed node group is not an in-place change, it is a
+  # replacement. With a fixed name and create_before_destroy, OpenTofu would try
+  # to create the replacement first, collide on the name, and fail -- leaving the
+  # cluster in a half-applied state. A prefix lets the replacement coexist with
+  # the old group, which then drains and disappears once the new nodes are Ready.
+  node_group_name_prefix = "${local.cluster_name}-default-"
+
+  node_role_arn  = aws_iam_role.node.arn
+  subnet_ids     = var.private_subnet_ids
+  instance_types = var.node_instance_types
+  capacity_type  = var.node_capacity_type
 
   # ami_type is EXPLICIT, and that is the whole fix for a real apply failure.
   #
@@ -169,6 +253,19 @@ resource "aws_eks_node_group" "default" {
     max_size     = var.node_max_size
   }
 
+  # The launch template is the whole point of this block: IMDSv2 is a node
+  # property, so it belongs on the node group rather than in a document.
+  #
+  # `latest_version` rather than a pinned version number: the template is
+  # immutable and every change creates a new version, so pinning would mean the
+  # node group silently ignored the next hardening edit. Pointing at the latest
+  # version makes such an edit a node-group update that EKS rolls, which is the
+  # behaviour a reviewer expects from the diff.
+  launch_template {
+    id      = aws_launch_template.nodes.id
+    version = aws_launch_template.nodes.latest_version
+  }
+
   update_config {
     # Rolling, one node at a time, so a small cluster keeps serving during an
     # upgrade. max_unavailable = 1 with a min_size of at least 2 leaves one node
@@ -177,9 +274,11 @@ resource "aws_eks_node_group" "default" {
     max_unavailable = 1
   }
 
-  # The launch template and remote access are deliberately absent. A node
-  # group without SSH is the default this project wants: there is no bastion,
-  # and `kubectl debug` covers the case that would tempt someone to add one.
+  # Remote access is deliberately absent even though a launch template now
+  # exists. There is no bastion and no SSH key: a node that accepts a shell over
+  # the network is a credential surface this lab does not need, and
+  # `kubectl debug node/...` covers the same case through the API, where it is
+  # subject to RBAC and audited.
 
   tags = merge(local.tags, { Name = "${local.cluster_name}-default" })
 
@@ -195,6 +294,56 @@ resource "aws_eks_node_group" "default" {
     aws_iam_role_policy_attachment.node_cni,
     aws_iam_role_policy_attachment.node_registry,
   ]
+}
+
+# ----------------------------------------------------------------- VPC CNI
+#
+# The cluster's CNI was SELF-MANAGED -- installed by EKS bootstrap, owned by
+# nobody in this repository, and running with `--enable-network-policy=false`.
+# The consequence was measured, not assumed: with NetworkPolicy objects applied
+# in every namespace, `dev -> staging:50051` was still reachable, because no
+# component was enforcing them. The policies were documentation.
+#
+# Adopting the add-on here does two things at once:
+#
+#   1. Ownership: the CNI becomes a managed resource in this root, so its version
+#      and configuration are reviewed in a diff instead of drifting silently.
+#   2. Enforcement: `enableNetworkPolicy: "true"` starts the
+#      aws-network-policy-agent container inside aws-node, which is the component
+#      that programs the node's eBPF maps from NetworkPolicy objects.
+#
+# The version is PINNED to the build already running rather than left to the
+# cluster-version default. Adopting a self-managed CNI is already a sensitive
+# operation; letting the adoption also change the CNI version would make a
+# failure ambiguous -- was it the config, or the version, or the adoption? Pinning
+# keeps this change to exactly one variable.
+#
+# resolve_conflicts_on_create = OVERWRITE is required for adoption: the DaemonSet
+# already exists, and PRESERVE would leave the self-managed pod spec (including
+# `--enable-network-policy=false`) in place while reporting the add-on active --
+# a state that looks healthy and enforces nothing.
+resource "aws_eks_addon" "vpc_cni" {
+  count = var.enable_network_policy ? 1 : 0
+
+  cluster_name  = aws_eks_cluster.this.name
+  addon_name    = "vpc-cni"
+  addon_version = var.vpc_cni_addon_version
+
+  configuration_values = jsonencode({
+    enableNetworkPolicy = "true"
+  })
+
+  resolve_conflicts_on_create = "OVERWRITE"
+  # OVERWRITE on update too, for the same reason in the other direction: a
+  # `configuration_values` change that the add-on preserved instead of applied
+  # would be a diff that changed nothing.
+  resolve_conflicts_on_update = "OVERWRITE"
+
+  tags = merge(local.tags, { Name = "${local.cluster_name}-vpc-cni" })
+
+  # The add-on's DaemonSet needs nodes to schedule onto; adopting an existing
+  # self-managed CNI does too, because it rewrites the running pod spec.
+  depends_on = [aws_eks_node_group.default]
 }
 
 # --------------------------------------------------------- load balancer controller

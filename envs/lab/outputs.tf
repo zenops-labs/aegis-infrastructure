@@ -53,3 +53,13 @@ output "teardown_order" {
     "   IP are the usual survivors, and both keep billing every hour",
   ]
 }
+
+output "node_group_name" {
+  description = "Managed node group name, for a rollout check that does not hardcode the generated suffix."
+  value       = module.cluster.node_group_name
+}
+
+output "vpc_cni_addon_version" {
+  description = "VPC CNI add-on build. Empty when enable_network_policy is false."
+  value       = module.cluster.vpc_cni_addon_version
+}

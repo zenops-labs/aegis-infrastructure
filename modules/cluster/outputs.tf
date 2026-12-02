@@ -43,3 +43,13 @@ output "cluster_version" {
   description = "The Kubernetes version actually running, which may differ from the requested one during an upgrade."
   value       = aws_eks_cluster.this.version
 }
+
+output "node_group_name" {
+  description = "The managed node group name. A prefix is used, so the exact name includes a generated suffix and is read here rather than guessed in a script."
+  value       = aws_eks_node_group.default.node_group_name
+}
+
+output "vpc_cni_addon_version" {
+  description = "The VPC CNI add-on build actually installed. Null when policy enforcement is disabled and the add-on is not adopted."
+  value       = one(aws_eks_addon.vpc_cni[*].addon_version)
+}

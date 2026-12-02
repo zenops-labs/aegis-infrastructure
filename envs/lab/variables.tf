@@ -225,3 +225,20 @@ variable "operator_role_name" {
     error_message = "operator_role_name must be a role name or role path, without the arn:aws:iam prefix or an account id."
   }
 }
+
+# ------------------------------------------------------------------ CNI policy
+#
+# Both values are repeated here rather than relying on the module defaults: a
+# reader of this root should see the cluster-wide policy decision in the root
+# that describes this environment, not have to open the module to discover it.
+variable "enable_network_policy" {
+  description = "Adopt the VPC CNI add-on with NetworkPolicy enforcement on. See modules/cluster for what it changes and why the policies were inert until now."
+  type        = bool
+  default     = true
+}
+
+variable "vpc_cni_addon_version" {
+  description = "Exact EKS add-on build for the VPC CNI. Pinned to the build already running so adoption changes one thing, not two."
+  type        = string
+  default     = "v1.22.4-eksbuild.14"
+}
