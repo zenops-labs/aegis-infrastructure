@@ -126,6 +126,19 @@ resource "aws_subnet" "public" {
   tags = merge(local.tags, {
     Name = "${var.env}-${var.project}-public-${var.availability_zones[count.index]}"
     tier = "public"
+
+    # Discovery tags for the AWS Load Balancer Controller. Not decoration: with
+    # them absent the controller cannot find a subnet and every Ingress fails
+    # to reconcile with
+    #
+    #   couldn't auto-discover subnets: unable to resolve at least one subnet
+    #   (0 match VPC and tags: [kubernetes.io/role/elb])
+    #
+    # which names the tag it wants but not where to put it. An internet-facing
+    # ALB lives in the public subnets, so `elb` goes here; the private subnets
+    # carry the internal variant.
+    "kubernetes.io/role/elb"                          = "1"
+    "kubernetes.io/cluster/${var.env}-${var.project}" = "shared"
   })
 }
 
@@ -165,6 +178,13 @@ resource "aws_subnet" "private" {
   tags = merge(local.tags, {
     Name = "${var.env}-${var.project}-private-${var.availability_zones[count.index]}"
     tier = "private"
+
+    # `internal-elb`, not `elb`. An internal load balancer is placed in private
+    # subnets and discovered by this tag. Adding `elb` here too would make the
+    # controller consider private subnets for an internet-facing Ingress, which
+    # fails because they have no route to the internet gateway.
+    "kubernetes.io/role/internal-elb"                 = "1"
+    "kubernetes.io/cluster/${var.env}-${var.project}" = "shared"
   })
 }
 

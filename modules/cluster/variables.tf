@@ -164,3 +164,33 @@ variable "public_access_cidrs" {
     error_message = "public_access_cidrs must be specific address ranges such as 203.0.113.7/32, not 0.0.0.0/0."
   }
 }
+
+variable "operator_role_arns" {
+  description = <<-EOT
+    IAM roles that get cluster-admin via an EKS access entry.
+
+    `bootstrap_cluster_creator_admin_permissions = false` is deliberate: no
+    identity is admin just because it created the cluster. The consequence is
+    that a fresh apply leaves the cluster unreachable by kubectl -- anyone who
+    tries gets
+
+      error: You must be logged in to the server (Unauthorized)
+
+    which says nothing about access entries. This variable is the other half:
+    the roles that ARE allowed in, named explicitly and reviewed in a diff.
+
+    It was added after a live apply, because the operator's access entry had
+    only been created with `aws eks create-access-entry` by hand. That worked,
+    and it was invisible to the next person who destroyed and recreated the
+    cluster.
+  EOT
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for arn in var.operator_role_arns : can(regex("^arn:aws:iam::\\d{12}:role/", arn))
+    ])
+    error_message = "operator_role_arns must contain IAM ROLE ARNs (arn:aws:iam::<12 digits>:role/...), not users, groups or STS session ARNs. An assumed-role ARN is rejected at apply time with 'invalid principal'."
+  }
+}

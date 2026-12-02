@@ -207,3 +207,21 @@ variable "budget_alert_email" {
     error_message = "budget_alert_email must be a single email address, with no spaces and a domain containing a dot."
   }
 }
+
+variable "operator_role_name" {
+  description = <<-EOT
+    IAM role NAME (not ARN) that gets cluster-admin through an EKS access entry.
+    The account id is filled in at plan time from the caller identity, so this
+    value is the same in every account and nothing account-specific is committed.
+
+    Default is the role this project's operator assumes. A fork with a different
+    role sets this to its own, and the access entry follows.
+  EOT
+  type        = string
+  default     = "managed/AccountFullAccessRole"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9+=,.@_/-]+$", var.operator_role_name))
+    error_message = "operator_role_name must be a role name or role path, without the arn:aws:iam prefix or an account id."
+  }
+}

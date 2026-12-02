@@ -102,6 +102,40 @@ resource "aws_eks_cluster" "this" {
 }
 
 # ------------------------------------------------------------------- node group
+# --------------------------------------------------------- operator access
+#
+# One access entry per role the operator named, each with cluster-admin. See
+# var.operator_role_arns for why this exists: bootstrap admin permissions are
+# off, so without an entry here nobody can kubectl into a fresh cluster.
+#
+# The policy is attached by ARN because the managed policies live in AWS, not
+# in this account - `AmazonEKSClusterAdminPolicy` is an EKS-managed name and
+# appears in no IAM list.
+resource "aws_eks_access_entry" "operator" {
+  for_each = toset(var.operator_role_arns)
+
+  cluster_name  = aws_eks_cluster.this.name
+  principal_arn = each.value
+  type          = "STANDARD"
+}
+
+resource "aws_eks_access_policy_association" "operator_admin" {
+  for_each = toset(var.operator_role_arns)
+
+  cluster_name  = aws_eks_cluster.this.name
+  principal_arn = each.value
+  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+
+  # Cluster-wide. An operator debugging a node or a Namespace needs to see the
+  # whole cluster; namespace-scoped admin would fail on the first
+  # `kubectl get nodes` and read as a broken kubeconfig.
+  access_scope {
+    type = "cluster"
+  }
+
+  depends_on = [aws_eks_access_entry.operator]
+}
+
 resource "aws_eks_node_group" "default" {
   cluster_name    = aws_eks_cluster.this.name
   node_group_name = "default"

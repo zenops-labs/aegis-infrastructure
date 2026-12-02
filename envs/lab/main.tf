@@ -161,6 +161,17 @@ module "cluster" {
   public_access_cidrs       = var.public_access_cidrs
 
   enable_load_balancer_controller = var.enable_load_balancer_controller
+
+  # The IAM role the operator assumed to run this apply gets cluster-admin, so
+  # a fresh apply produces a cluster that kubectl can actually reach.
+  #
+  # The account id is DERIVED, never committed: it comes from the caller's
+  # identity at plan time. hardcoding it here would put an account identifier in
+  # Git, which this repository forbids, and would make the module wrong for
+  # every fork.
+  operator_role_arns = [
+    "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${var.operator_role_name}",
+  ]
 }
 
 # ------------------------------------------------------------------------ ECR
